@@ -19,8 +19,8 @@ printf %s 'e2e passphrase for archives' >tmp/secrets/passphrase
 printf %s 'e2e panel password' >tmp/secrets/panel-password
 printf %s 'image bytes' >tmp/assets/ab/cdef
 printf %s 'e2e-secret-key' >tmp/secrets/s3-secret
-docker run --rm -v "$PWD/tmp/certs:/certs" alpine:3.22 sh -ec 'apk add -q openssl; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 -keyout /certs/private.key -out /certs/public.crt 2>/dev/null; chmod a+r /certs/*'
-chmod -R a+rX tmp/secrets tmp/assets tmp/certs
+docker run --rm -v "$PWD/tmp/certs:/certs" alpine:3.22 sh -ec 'apk add -q openssl; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 -keyout /certs/private.key -out /certs/public.crt 2>/dev/null; chmod 755 /certs; chmod 644 /certs/*'
+chmod -R a+rX tmp/secrets tmp/assets
 
 dc up -d --wait postgres penpot sftp
 docker build -q -t penpot-backup-e2e ..

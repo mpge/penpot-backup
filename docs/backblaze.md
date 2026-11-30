@@ -10,7 +10,7 @@ Any storage with an S3 API works. These steps are for Backblaze B2.
 
 ## Create a key
 
-Make an application key for this bucket only. The Backblaze website always adds permission to delete, so use the [command line tool](https://www.backblaze.com/docs/cloud-storage-command-line-tools) to leave it out:
+Make an application key for this bucket only. With the [command line tool](https://www.backblaze.com/docs/cloud-storage-command-line-tools) you can leave out permission to read and delete:
 
 ```bash
 b2 key create --bucket your-bucket penpot-backup listBuckets,readBuckets,listFiles,writeFiles,writeFileRetentions
@@ -44,4 +44,4 @@ With `S3_LOCK_DAYS`, each archive is locked in compliance mode. **Nobody can del
 | Cloudflare R2 | `ACCOUNT_ID.r2.cloudflarestorage.com`   | `auto`             |
 | Wasabi        | `s3.us-east-1.wasabisys.com`            | Your region        |
 
-The end-to-end test uses MinIO. The services above have not been tested.
+The end-to-end test uses MinIO. Backblaze and the services above have not been tested yet.

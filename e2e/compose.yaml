@@ -46,12 +46,14 @@ services:
       retries: 60
 
   s3:
-    image: minio/minio:latest
-    command: server /data
+    image: rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
     environment:
-      MINIO_ROOT_USER: e2e-access
-      MINIO_ROOT_PASSWORD: e2e-secret-key
-    volumes: ["./tmp/certs:/root/.minio/certs:ro"]
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_ACCESS_KEY: e2e-access
+      RUSTFS_SECRET_KEY: e2e-secret-key
+      RUSTFS_TLS_PATH: /certs
+    volumes: ["./tmp/certs:/certs:ro"]
 
   backup:
     image: penpot-backup-e2e

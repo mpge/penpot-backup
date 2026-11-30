@@ -19,7 +19,7 @@ printf %s 'e2e passphrase for archives' >tmp/secrets/passphrase
 printf %s 'e2e panel password' >tmp/secrets/panel-password
 printf %s 'image bytes' >tmp/assets/ab/cdef
 printf %s 'e2e-secret-key' >tmp/secrets/s3-secret
-docker run --rm -v "$PWD/tmp/certs:/certs" alpine:3.22 sh -ec 'apk add -q openssl; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 -keyout /certs/private.key -out /certs/public.crt 2>/dev/null; chmod 755 /certs; chmod 644 /certs/*'
+docker run --rm -v "$PWD/tmp/certs:/certs" alpine:3.22 sh -ec 'apk add -q openssl; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext subjectAltName=DNS:s3 -keyout /certs/rustfs_key.pem -out /certs/rustfs_cert.pem 2>/dev/null; cp /certs/rustfs_cert.pem /certs/public.crt; chmod 755 /certs; chmod 644 /certs/*'
 chmod -R a+rX tmp/secrets tmp/assets
 
 dc up -d --wait postgres penpot sftp
@@ -27,7 +27,8 @@ docker build -q -t penpot-backup-e2e ..
 dc up -d s3
 dc run --rm --no-deps -T -v "$PWD/tmp/secrets:/new" --user root --entrypoint sh backup -ec 'penpot-backup keygen /new/signing-key; chmod a+r /new/signing-key' | sed -n 's/^VERIFY_KEY=//p' | tr -d '\r' >tmp/verify-key
 test -s tmp/verify-key
-s3() { dc exec -T penpot go run ./e2e/s3check "$@" | tr -d ''; }
+s3() { dc exec -T penpot go run ./e2e/s3check "$@" | tr -d '
+'; }
 for _ in $(seq 30); do
     dc exec -T penpot go run ./e2e/s3check make 2>/dev/null && break
     sleep 1

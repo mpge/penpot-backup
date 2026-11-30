@@ -44,4 +44,4 @@ With `S3_LOCK_DAYS`, each archive is locked in compliance mode. **Nobody can del
 | Cloudflare R2 | `ACCOUNT_ID.r2.cloudflarestorage.com`   | `auto`             |
 | Wasabi        | `s3.us-east-1.wasabisys.com`            | Your region        |
 
-The end-to-end test uses MinIO. Backblaze and the services above have not been tested yet.
+The end-to-end test uses RustFS, an S3 server. Backblaze and the services above have not been tested yet.

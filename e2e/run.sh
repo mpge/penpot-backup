@@ -25,7 +25,9 @@ chmod -R a+rX tmp/secrets tmp/assets
 dc up -d --wait postgres penpot sftp
 docker build -q -t penpot-backup-e2e ..
 dc up -d s3
-dc run --rm --no-deps -T -v "$PWD/tmp/secrets:/new" --user root --entrypoint sh backup -ec 'penpot-backup keygen /new/signing-key; chmod a+r /new/signing-key' | sed -n 's/^VERIFY_KEY=//p' | tr -d '\r' >tmp/verify-key
+inside 'penpot-backup keygen /data/signing-key' | sed -n 's/^VERIFY_KEY=//p' | tr -d '' >tmp/verify-key
+inside 'cat /data/signing-key' | tr -d '' >tmp/secrets/signing-key
+chmod a+r tmp/secrets/signing-key
 test -s tmp/verify-key
 s3() { dc exec -T penpot go run ./e2e/s3check "$@" | tr -d '
 '; }

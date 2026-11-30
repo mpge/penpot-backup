@@ -1,0 +1,77 @@
+name: penpot-backup-e2e
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: penpot
+      POSTGRES_USER: penpot
+      POSTGRES_PASSWORD: 'e2e:pass\word'
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U penpot"]
+      interval: 1s
+      retries: 60
+
+  penpot:
+    image: golang:1.26-alpine
+    working_dir: /src
+    command: go run ./e2e/fakepenpot
+    volumes: ["..:/src:ro"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 9001"]
+      interval: 2s
+      retries: 60
+
+  sftp:
+    image: alpine:3.22
+    command:
+      - sh
+      - -ec
+      - |
+        apk add -q openssh
+        adduser -D -h /home/backup backup
+        sed -i 's/^backup:!/backup:*/' /etc/shadow
+        install -d -o backup -m 700 /home/backup/.ssh
+        install -o backup -m 600 /keys/client.pub /home/backup/.ssh/authorized_keys
+        ssh-keygen -A
+        cp /etc/ssh/ssh_host_ed25519_key.pub /keys/host.pub
+        exec /usr/sbin/sshd -D -e
+    volumes: ["./tmp/keys:/keys"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z localhost 22"]
+      interval: 1s
+      retries: 60
+
+  backup:
+    build: ..
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    depends_on:
+      postgres: { condition: service_healthy }
+      penpot: { condition: service_healthy }
+      sftp: { condition: service_healthy }
+    ports: ["127.0.0.1:18090:8090"]
+    volumes:
+      - data:/data
+      - ./tmp/secrets:/secrets:ro
+      - ./tmp/assets:/assets:ro
+      - ./restore.sh:/restore.sh:ro
+    environment:
+      PENPOT_URL: http://penpot:9001
+      PENPOT_TOKEN_FILE: /secrets/penpot-token
+      DB_HOST: postgres
+      DB_PASSWORD_FILE: /secrets/db-password
+      ASSETS_DIR: /assets
+      BACKUP_PASSPHRASE_FILE: /secrets/passphrase
+      SFTP_HOST: sftp
+      SFTP_USER: backup
+      SFTP_KEY_FILE: /secrets/sftp-key
+      SFTP_KNOWN_HOSTS_FILE: /secrets/known_hosts
+      GIT_REMOTE: file:///data/remote.git
+      PANEL_URL: http://localhost:18090
+      PANEL_PASSWORD_FILE: /secrets/panel-password
+      SCHEDULE: "off"
+
+volumes:
+  data:

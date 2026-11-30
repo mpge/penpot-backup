@@ -1,0 +1,46 @@
+# filippo.io/age v1.3.2
+## explicit; go 1.25.0
+filippo.io/age
+filippo.io/age/internal/bech32
+filippo.io/age/internal/format
+filippo.io/age/internal/stream
+# filippo.io/hpke v0.4.0
+## explicit; go 1.24.0
+filippo.io/hpke
+filippo.io/hpke/crypto
+filippo.io/hpke/crypto/ecdh
+filippo.io/hpke/internal/byteorder
+# github.com/kr/fs v0.1.0
+## explicit
+github.com/kr/fs
+# github.com/mpge/penpot-git v0.0.0-20261130035442-f41faa252364
+## explicit; go 1.25.0
+github.com/mpge/penpot-git/config
+github.com/mpge/penpot-git/gitsync
+github.com/mpge/penpot-git/panel
+github.com/mpge/penpot-git/penpot
+# github.com/pkg/sftp v1.13.13
+## explicit; go 1.25.0
+github.com/pkg/sftp
+github.com/pkg/sftp/internal/encoding/ssh/filexfer
+github.com/pkg/sftp/internal/encoding/ssh/filexfer/openssh
+# golang.org/x/crypto v0.59.0
+## explicit; go 1.26.0
+golang.org/x/crypto/blowfish
+golang.org/x/crypto/chacha20
+golang.org/x/crypto/chacha20poly1305
+golang.org/x/crypto/cryptobyte
+golang.org/x/crypto/cryptobyte/asn1
+golang.org/x/crypto/curve25519
+golang.org/x/crypto/hkdf
+golang.org/x/crypto/internal/alias
+golang.org/x/crypto/internal/poly1305
+golang.org/x/crypto/pbkdf2
+golang.org/x/crypto/scrypt
+golang.org/x/crypto/ssh
+golang.org/x/crypto/ssh/internal/bcrypt_pbkdf
+golang.org/x/crypto/ssh/knownhosts
+# golang.org/x/sys v0.50.0
+## explicit; go 1.26.0
+golang.org/x/sys/cpu
+golang.org/x/sys/windows

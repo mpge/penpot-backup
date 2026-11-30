@@ -1,0 +1,6 @@
+/data
+/secrets
+*.age
+/penpot-backup
+/penpot-backup.exe
+/e2e/tmp

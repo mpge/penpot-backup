@@ -1,0 +1,39 @@
+services:
+  penpot-backup:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    ports:
+      - 127.0.0.1:8090:8090
+    networks: [penpot]
+    volumes:
+      - data:/data
+      - ./secrets:/secrets:ro
+      - penpot_assets:/assets:ro
+    environment:
+      PENPOT_URL: https://penpot.example.com
+      PENPOT_TOKEN_FILE: /secrets/penpot-token
+      DB_HOST: penpot-postgres
+      DB_PASSWORD_FILE: /secrets/db-password
+      ASSETS_DIR: /assets
+      BACKUP_PASSPHRASE_FILE: /secrets/passphrase
+      PANEL_URL: https://penpot-backup.example.com
+      PANEL_PASSWORD_FILE: /secrets/panel-password
+      SCHEDULE: "03:00"
+      KEEP: "14"
+
+# Names from Penpot's own compose project. Check them with
+# `docker network ls` and `docker volume ls`.
+networks:
+  penpot:
+    external: true
+    name: penpot_penpot
+
+volumes:
+  data:
+  penpot_assets:
+    external: true
+    name: penpot_penpot_assets

@@ -1,39 +1,206 @@
-# penpot-backup
+<p align="center">
+  <img src=".github/icon.svg" alt="penpot-backup" width="96">
+</p>
 
-Backs up a self-hosted Penpot instance on a schedule, or from a panel inside Penpot. One encrypted archive holds the database, uploaded assets and an importable `.penpot` file for each design.
+<h1 align="center">penpot-backup</h1>
 
-Archives stay on your server to download, and can also be sent by SFTP. Designs can be committed to Git in a readable form.
+<h3 align="center">Encrypted backups for self-hosted Penpot.</h3>
 
-If you only want Git, use [penpot-git](https://github.com/mpge/penpot-git).
+<p align="center">
+  <a href="docs/install.md"><b>Install</b></a> ·
+  <a href="docs/configuration.md"><b>Configuration</b></a> ·
+  <a href="docs/restore.md"><b>Restore</b></a> ·
+  <a href="docs/security.md"><b>Security</b></a> ·
+  <a href="CONTRIBUTING.md"><b>Contributing</b></a>
+</p>
 
-## Run it
+<br>
 
-You need Docker, a self-hosted Penpot 2.12 or newer, and a subdomain for the panel.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/screenshots/panel-dark.png">
+    <img src=".github/screenshots/panel-light.png" alt="The panel after a backup, with the result, a Back up now button and a list of encrypted backups to download" width="100%">
+  </picture>
+</p>
 
-1. Create a `secrets` folder with these files:
+## What is penpot-backup?
 
-    | File             | Contents                                                |
-    | ---------------- | ------------------------------------------------------- |
-    | `db-password`    | Penpot's database password                              |
-    | `penpot-token`   | A Penpot access token                                   |
-    | `passphrase`     | Encrypts the archives, at least 16 characters           |
-    | `panel-password` | Opens the panel, at least 16 characters                 |
+A service that runs next to your Penpot server and backs it up on a schedule, or when you press a button in its Penpot plugin panel. One encrypted archive holds the database, uploaded assets and an importable `.penpot` file for each design.
 
-    Keep a copy of the passphrase somewhere else. Without it, the archives cannot be opened. The container runs as user 10001, which must be able to read these files: `sudo chown -R 10001 secrets && sudo chmod -R go= secrets`.
+Archives stay on your server to download, and can also be sent by SFTP. Designs can be committed to Git in a readable form. If you only want Git, use [penpot-git](https://github.com/mpge/penpot-git).
 
-2. Edit the addresses, network and volume in `compose.yaml`.
-3. Start it, and make the first backup:
+> [!NOTE]
+> This is new. CI backs up a real PostgreSQL database, restores it and compares the rows, but Penpot's API is a stand-in there. It has not yet been tested against a live Penpot server, so try a restore before you rely on it.
 
-    ```bash
-    docker compose up -d --build
-    docker compose exec penpot-backup penpot-backup run
-    ```
+<table>
+<tr>
+<td width="50%" valign="middle">
 
-4. Serve port 8090 over HTTPS on the subdomain, then add `https://your-subdomain/manifest.json` in Penpot's plugin manager.
+### The whole server
 
-## More
+The database has accounts, teams, projects and comments. The assets have images and fonts. Each design is also there as a file you can import on its own.
 
-- [Configuration](docs/configuration.md), including SFTP and Git
-- [Restore](docs/restore.md)
-- [Security](docs/security.md)
-- [Tests](docs/tests.md)
+[Restore](docs/restore.md)
+
+</td>
+<td width="50%">
+
+```text
+restored/
+  backup.json
+  database.dump
+  assets/
+  designs/
+    aaaaaaaa-....penpot
+    bbbbbbbb-....penpot
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%">
+
+```bash
+BACKUP_PASSPHRASE_FILE=passphrase \
+  penpot-backup extract \
+  penpot-20261130T030000Z.tar.gz.age \
+  restored
+```
+
+</td>
+<td width="50%" valign="middle">
+
+### Encrypted with age
+
+Archives use [age](https://age-encryption.org), so `age` and `tar` can open them without this program. Use a passphrase, or a public key so the server cannot open its own backups.
+
+[Archives](docs/configuration.md#archives)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### A copy somewhere else
+
+Send each archive to another server by SFTP, and commit designs to Git. If one destination fails, the local archive is kept and the others still run.
+
+[SFTP and Git](docs/configuration.md#sftp)
+
+</td>
+<td width="50%">
+
+```yaml
+SFTP_HOST: backups.example.com
+SFTP_USER: penpot
+SFTP_KEY_FILE: /secrets/sftp-key
+SFTP_KNOWN_HOSTS_FILE: /secrets/known_hosts
+GIT_REMOTE: https://github.com/you/designs.git
+GIT_TOKEN_FILE: /secrets/git-token
+```
+
+</td>
+</tr>
+</table>
+
+## Features
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+**What is backed up**
+- PostgreSQL, checked after each dump
+- Uploaded assets
+- A `.penpot` file for each design
+- Each part is optional
+
+</td>
+<td width="33%" valign="top">
+
+**Archives**
+- Encrypted unless you turn it off
+- Passphrase or age public key
+- SHA-256 checksum, checked after writing
+- Keeps the newest ones you ask for
+- Never replaces an archive
+
+</td>
+<td width="33%" valign="top">
+
+**Destinations**
+- Download from the panel
+- SFTP, with its own retention
+- Git, in readable form
+- A failure in one doesn't stop the rest
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+**Panel**
+- Penpot plugin with no Penpot permissions
+- Back up now
+- Last result and next run
+- Links that work once, for two minutes
+- Light and dark
+
+</td>
+<td width="33%" valign="top">
+
+**Security**
+- Secrets read from files only
+- Blocks password guessing
+- Checks SSH host keys
+- Refuses to run on Penpot's own address
+- Assets mounted read-only
+
+</td>
+<td width="33%" valign="top">
+
+**Running it**
+- Docker image that runs as a normal user
+- Read-only container, no capabilities
+- Daily time or interval
+- Single run from the command line
+- Vendored dependencies
+
+</td>
+</tr>
+</table>
+
+## Built with
+
+<p>
+  <img src="https://img.shields.io/badge/Go-00ADD8?style=for-the-badge&logo=go&logoColor=white" alt="Go">
+  <img src="https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL">
+  <img src="https://img.shields.io/badge/Docker-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker">
+</p>
+
+## Quick start
+
+Requires Docker and a self-hosted Penpot 2.12 or newer. Follow [Install](docs/install.md) for the secrets and addresses, then:
+
+```bash
+git clone https://github.com/mpge/penpot-backup
+cd penpot-backup
+docker compose up -d --build
+docker compose exec penpot-backup penpot-backup run
+```
+
+Serve port 8090 over HTTPS on its own subdomain, and add `https://your-subdomain/manifest.json` in Penpot's plugin manager.
+
+## Learn more
+
+| | |
+| --- | --- |
+| **Set up** | [Install](docs/install.md) · [Configuration](docs/configuration.md) |
+| **Use** | [Restore](docs/restore.md) · [Security](docs/security.md) |
+| **Work on it** | [Contributing](CONTRIBUTING.md) · [Tests](docs/tests.md) |
+
+penpot-backup is not affiliated with Penpot.
+
+## License
+
+penpot-backup is open-source software licensed under the [MIT license](LICENSE). The libraries in `vendor/` keep their own licenses.

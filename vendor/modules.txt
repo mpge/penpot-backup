@@ -13,7 +13,7 @@ filippo.io/hpke/internal/byteorder
 # github.com/kr/fs v0.1.0
 ## explicit
 github.com/kr/fs
-# github.com/mpge/penpot-git v0.0.0-20261130035442-f41faa252364
+# github.com/mpge/penpot-git v0.0.0-20261130041902-28790c341d28
 ## explicit; go 1.25.0
 github.com/mpge/penpot-git/config
 github.com/mpge/penpot-git/gitsync

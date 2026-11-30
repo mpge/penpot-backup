@@ -12,10 +12,14 @@ services:
       retries: 60
 
   penpot:
-    image: golang:1.26-alpine
+    image: golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
     working_dir: /src
     command: go run ./e2e/fakepenpot
-    volumes: ["..:/src:ro"]
+    volumes: ["..:/src:ro", "./tmp/certs:/certs:ro"]
+    environment:
+      SSL_CERT_FILE: /certs/public.crt
+      GOFLAGS: -mod=vendor
+      GOTOOLCHAIN: local
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 9001"]
       interval: 2s
@@ -41,12 +45,22 @@ services:
       interval: 1s
       retries: 60
 
+  s3:
+    image: minio/minio:latest
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: e2e-access
+      MINIO_ROOT_PASSWORD: e2e-secret-key
+    volumes: ["./tmp/certs:/root/.minio/certs:ro"]
+
   backup:
-    build: ..
+    image: penpot-backup-e2e
+    pull_policy: never
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=64m"]
+    mem_limit: 512m
     depends_on:
       postgres: { condition: service_healthy }
       penpot: { condition: service_healthy }
@@ -57,6 +71,7 @@ services:
       - ./tmp/secrets:/secrets:ro
       - ./tmp/assets:/assets:ro
       - ./restore.sh:/restore.sh:ro
+      - ./tmp/certs:/certs:ro
     environment:
       PENPOT_URL: http://penpot:9001
       PENPOT_TOKEN_FILE: /secrets/penpot-token
@@ -68,6 +83,15 @@ services:
       SFTP_USER: backup
       SFTP_KEY_FILE: /secrets/sftp-key
       SFTP_KNOWN_HOSTS_FILE: /secrets/known_hosts
+      SIGNING_KEY_FILE: /secrets/signing-key
+      S3_ENDPOINT: s3:9000
+      S3_REGION: us-east-1
+      S3_BUCKET: backups
+      S3_PREFIX: penpot
+      S3_ACCESS_KEY_ID: e2e-access
+      S3_SECRET_KEY_FILE: /secrets/s3-secret
+      S3_LOCK_DAYS: "1"
+      SSL_CERT_FILE: /certs/public.crt
       GIT_REMOTE: file:///data/remote.git
       PANEL_URL: http://localhost:18090
       PANEL_PASSWORD_FILE: /secrets/panel-password

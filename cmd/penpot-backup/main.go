@@ -3,6 +3,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"path"
 	"strings"
 	"syscall"
+	"time"
 
 	"filippo.io/age"
 	"github.com/mpge/penpot-backup/backup"
@@ -24,7 +27,8 @@ const usage = `penpot-backup backs up a Penpot instance.
   penpot-backup run                       back up once
   penpot-backup serve                     run on a schedule, with the Penpot panel
   penpot-backup list                      show local backups
-  penpot-backup extract <file> <folder>   decrypt and unpack a backup
+  penpot-backup extract <file> <folder>   check, decrypt and unpack a backup
+  penpot-backup keygen <file>             make a key that signs archives
 
 Settings come from the environment. See docs/configuration.md.
 `
@@ -43,11 +47,10 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 3 && args[0] == "extract" {
-		ids, err := identities()
-		if err != nil {
-			return err
-		}
-		return backup.Extract(args[1], args[2], ids)
+		return extract(args[1], args[2])
+	}
+	if len(args) == 2 && args[0] == "keygen" {
+		return keygen(args[1])
 	}
 	if len(args) != 1 {
 		fmt.Print(usage)
@@ -67,6 +70,8 @@ func run(ctx context.Context, args []string) error {
 	}
 	switch args[0] {
 	case "run":
+		ctx, cancel := context.WithTimeout(ctx, maxRun)
+		defer cancel()
 		summary, err := runner.Run(ctx, "")
 		if err == nil {
 			fmt.Println(summary)
@@ -79,7 +84,64 @@ func run(ctx context.Context, args []string) error {
 		}
 		return err
 	}
+	if err := runner.Clean(); err != nil {
+		return err
+	}
 	return serve(ctx, runner, opts)
+}
+
+const maxRun = 4 * time.Hour
+
+func extract(archive, dir string) error {
+	var o backup.ExtractOptions
+	var err error
+	if o.Identities, err = identities(); err != nil {
+		return err
+	}
+	if o.AllowPlaintext, err = config.Bool("ALLOW_UNENCRYPTED"); err != nil {
+		return err
+	}
+	if key := config.Get("VERIFY_KEY", ""); key != "" {
+		raw, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return errors.New("VERIFY_KEY is not a key made by keygen")
+		}
+		o.VerifyKey = raw
+	} else {
+		fmt.Fprintln(os.Stderr, "VERIFY_KEY is not set, so this does not check who made the archive.")
+	}
+	return backup.Extract(archive, dir, o)
+}
+
+func keygen(file string) error {
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(base64.StdEncoding.EncodeToString(private.Seed()) + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	fmt.Println("Set SIGNING_KEY_FILE to this file on the server.")
+	fmt.Println("Keep this public key somewhere else, and set it when you restore:")
+	fmt.Println("VERIFY_KEY=" + base64.StdEncoding.EncodeToString(public))
+	return nil
+}
+
+func signingKey() (ed25519.PrivateKey, error) {
+	text, err := config.Secret("SIGNING_KEY")
+	if err != nil || text == "" {
+		return nil, err
+	}
+	seed, err := base64.StdEncoding.DecodeString(text)
+	if err != nil || len(seed) != ed25519.SeedSize {
+		return nil, errors.New("SIGNING_KEY_FILE is not a key made by keygen")
+	}
+	return ed25519.NewKeyFromSeed(seed), nil
 }
 
 func options() (backup.Options, error) {
@@ -92,6 +154,9 @@ func options() (backup.Options, error) {
 		return o, err
 	}
 	if o.Recipients, err = recipients(); err != nil {
+		return o, err
+	}
+	if o.SigningKey, err = signingKey(); err != nil {
 		return o, err
 	}
 	token, err := config.Secret("PENPOT_TOKEN")
@@ -128,7 +193,38 @@ func options() (backup.Options, error) {
 		}
 		o.Remote = append(o.Remote, dest)
 	}
+	if bucket := config.Get("S3_BUCKET", ""); bucket != "" {
+		dest, err := s3Destination(bucket)
+		if err != nil {
+			return o, err
+		}
+		o.Remote = append(o.Remote, dest)
+	}
 	return o, nil
+}
+
+func s3Destination(bucket string) (*backup.S3, error) {
+	d := &backup.S3{Bucket: bucket, Region: config.Get("S3_REGION", ""), Prefix: strings.Trim(config.Get("S3_PREFIX", ""), "/")}
+	var err error
+	if d.Endpoint, err = config.Required("S3_ENDPOINT"); err != nil {
+		return nil, err
+	}
+	if strings.ContainsAny(d.Endpoint, "/@?#") {
+		return nil, errors.New("S3_ENDPOINT is a host name only, such as s3.us-west-004.backblazeb2.com; https is always used")
+	}
+	if d.AccessKey, err = config.Required("S3_ACCESS_KEY_ID"); err != nil {
+		return nil, err
+	}
+	if d.SecretKey, err = config.RequiredSecret("S3_SECRET_KEY"); err != nil {
+		return nil, err
+	}
+	if d.Keep, err = config.Int("S3_KEEP", 0, 0); err != nil {
+		return nil, err
+	}
+	if d.LockDays, err = config.Int("S3_LOCK_DAYS", 0, 0); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
 func sftpDestination(host string, keep int) (*backup.SFTP, error) {
@@ -226,22 +322,24 @@ func serve(ctx context.Context, runner *backup.Runner, opts backup.Options) erro
 	if err != nil {
 		return err
 	}
-	proxy, err := config.Bool("TRUST_PROXY")
+	proxies, err := panel.ParseProxies(config.Get("TRUSTED_PROXIES", ""))
 	if err != nil {
 		return err
 	}
 	server, err := panel.New(panel.Options{
-		Name:        "Penpot Backup",
-		Description: "Back up your whole Penpot instance.",
-		Action:      "Back up now",
-		Message:     opts.Git != nil,
-		HistoryName: "Backups on this server",
-		PublicURL:   public,
-		PenpotURL:   opts.PenpotURL,
-		Password:    password,
-		TrustProxy:  proxy,
-		Schedule:    schedule,
-		Run:         runner.Run,
+		Name:           "Penpot Backup",
+		Description:    "Back up your whole Penpot instance.",
+		Action:         "Back up now",
+		Message:        opts.Git != nil,
+		HistoryName:    "Backups on this server",
+		PublicURL:      public,
+		PenpotURL:      opts.PenpotURL,
+		Password:       password,
+		TrustedProxies: proxies,
+		MaxRun:         maxRun,
+		MinInterval:    10 * time.Minute,
+		Schedule:       schedule,
+		Run:            runner.Run,
 		History: func(context.Context) ([]panel.Item, error) {
 			all, err := runner.Archives()
 			if err != nil {

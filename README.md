@@ -27,10 +27,10 @@
 
 A service that runs next to your Penpot server and backs it up on a schedule, or when you press a button in its Penpot plugin panel. One encrypted archive holds the database, uploaded assets and an importable `.penpot` file for each design.
 
-Archives stay on your server to download, and can also be sent by SFTP. Designs can be committed to Git in a readable form. If you only want Git, use [penpot-git](https://github.com/mpge/penpot-git).
+Archives stay on your server to download, and can also be sent to Backblaze B2 or other S3 storage, or by SFTP. Designs can be committed to Git in a readable form. If you only want Git, use [penpot-git](https://github.com/mpge/penpot-git).
 
 > [!NOTE]
-> This is new. CI backs up a real PostgreSQL database, restores it and compares the rows, but Penpot's API is a stand-in there. It has not yet been tested against a live Penpot server, so try a restore before you rely on it.
+> This is new. CI backs up a real PostgreSQL database, sends it to SFTP and an S3 bucket, restores it and compares the rows, but Penpot's API is a stand-in there. It has not yet been tested against a live Penpot server, so try a restore before you rely on it.
 
 <table>
 <tr>
@@ -83,20 +83,19 @@ Archives use [age](https://age-encryption.org), so `age` and `tar` can open them
 
 ### A copy somewhere else
 
-Send each archive to another server by SFTP, and commit designs to Git. If one destination fails, the local archive is kept and the others still run.
+Send each archive to Backblaze B2 or other S3 storage, or to another server by SFTP, and commit designs to Git. A bucket with Object Lock keeps archives that nobody can delete early.
 
-[SFTP and Git](docs/configuration.md#sftp)
+[Backblaze and S3](docs/backblaze.md) · [SFTP and Git](docs/configuration.md#sftp)
 
 </td>
 <td width="50%">
 
 ```yaml
-SFTP_HOST: backups.example.com
-SFTP_USER: penpot
-SFTP_KEY_FILE: /secrets/sftp-key
-SFTP_KNOWN_HOSTS_FILE: /secrets/known_hosts
-GIT_REMOTE: https://github.com/you/designs.git
-GIT_TOKEN_FILE: /secrets/git-token
+S3_ENDPOINT: s3.us-west-004.backblazeb2.com
+S3_BUCKET: your-bucket
+S3_ACCESS_KEY_ID: your-key-id
+S3_SECRET_KEY_FILE: /secrets/s3-secret-key
+S3_LOCK_DAYS: "30"
 ```
 
 </td>
@@ -121,8 +120,9 @@ GIT_TOKEN_FILE: /secrets/git-token
 **Archives**
 - Encrypted unless you turn it off
 - Passphrase or age public key
+- Signed, so a replaced one is refused
 - SHA-256 checksum, checked after writing
-- Keeps the newest ones you ask for
+- Keeps the newest days you ask for
 - Never replaces an archive
 
 </td>
@@ -130,9 +130,11 @@ GIT_TOKEN_FILE: /secrets/git-token
 
 **Destinations**
 - Download from the panel
+- Backblaze B2 and other S3 storage
+- Object Lock, so nobody can delete early
 - SFTP, with its own retention
 - Git, in readable form
-- A failure in one doesn't stop the rest
+- A failure or hang in one doesn't stop the rest
 
 </td>
 </tr>
@@ -141,7 +143,7 @@ GIT_TOKEN_FILE: /secrets/git-token
 
 **Panel**
 - Penpot plugin with no Penpot permissions
-- Back up now
+- Back up now, at most every 10 minutes
 - Last result and next run
 - Links that work once, for two minutes
 - Light and dark
@@ -195,7 +197,7 @@ Serve port 8090 over HTTPS on its own subdomain, and add `https://your-subdomain
 
 | | |
 | --- | --- |
-| **Set up** | [Install](docs/install.md) · [Configuration](docs/configuration.md) |
+| **Set up** | [Install](docs/install.md) · [Configuration](docs/configuration.md) · [Backblaze and S3](docs/backblaze.md) |
 | **Use** | [Restore](docs/restore.md) · [Security](docs/security.md) |
 | **Work on it** | [Contributing](CONTRIBUTING.md) · [Tests](docs/tests.md) |
 

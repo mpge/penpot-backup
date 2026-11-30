@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
@@ -100,8 +101,17 @@ func target(t *testing.T) (*SFTP, string) {
 	if err := os.WriteFile(known, []byte(knownhosts.Line([]string{knownhosts.Normalize(address)}, hostKey)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &SFTP{Host: host, Port: port, User: "backup", Dir: "penpot", Key: private, KnownHosts: known, Keep: 2}, root
+	return &SFTP{Host: host, Port: port, User: "backup", Dir: "penpot", Key: private, KnownHosts: known, Keep: 2, now: func() time.Time { return time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC) }}, root
 }
+
+func trust(t *testing.T, s *SFTP, address string, key ssh.PublicKey) {
+	t.Helper()
+	if err := os.WriteFile(s.KnownHosts, []byte(knownhosts.Line([]string{knownhosts.Normalize(address)}, key)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func files(archive string) []string { return []string{archive, archive + ".sha256"} }
 
 func archive(t *testing.T, name string) string {
 	t.Helper()
@@ -119,8 +129,9 @@ func TestSFTPStoresAndPrunes(t *testing.T) {
 	dir := filepath.Join(root, "penpot")
 	os.MkdirAll(dir, 0o700)
 	os.WriteFile(filepath.Join(dir, "mine.txt"), []byte("keep"), 0o600)
+	os.WriteFile(filepath.Join(dir, "penpot-20261031T030000Z.tar.gz.age.part"), []byte("cut off"), 0o600)
 	for _, day := range []string{"01", "02", "03"} {
-		if err := s.Store(context.Background(), archive(t, "penpot-202611"+day+"T030000Z.tar.gz.age")); err != nil {
+		if err := s.Store(context.Background(), files(archive(t, "penpot-202611"+day+"T030000Z.tar.gz.age"))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -149,7 +160,7 @@ func TestSFTPRefusesUnknownOrChangedHost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, root := target(t)
 			os.WriteFile(s.KnownHosts, []byte(line(net.JoinHostPort(s.Host, s.Port))), 0o600)
-			if err := s.Store(context.Background(), archive(t, "penpot-20261101T030000Z.tar.gz.age")); err == nil {
+			if err := s.Store(context.Background(), files(archive(t, "penpot-20261101T030000Z.tar.gz.age"))); err == nil {
 				t.Fatal("connected anyway")
 			}
 			if entries, _ := os.ReadDir(root); len(entries) != 0 {
@@ -162,7 +173,7 @@ func TestSFTPRefusesUnknownOrChangedHost(t *testing.T) {
 func TestSFTPRefusesWrongKey(t *testing.T) {
 	s, _ := target(t)
 	_, s.Key = newKey(t)
-	if err := s.Store(context.Background(), archive(t, "penpot-20261101T030000Z.tar.gz.age")); err == nil {
+	if err := s.Store(context.Background(), files(archive(t, "penpot-20261101T030000Z.tar.gz.age"))); err == nil {
 		t.Fatal("connected with the wrong key")
 	}
 }

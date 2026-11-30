@@ -2,6 +2,8 @@ package backup
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,22 +19,28 @@ import (
 
 	"filippo.io/age"
 	"github.com/mpge/penpot-git/gitsync"
+	"github.com/mpge/penpot-git/lock"
 	"github.com/mpge/penpot-git/penpot"
 )
 
-var archiveName = regexp.MustCompile(`^penpot-\d{8}T\d{6}Z\.tar\.gz(\.age)?$`)
+const (
+	workPrefix  = ".work-"
+	destTimeout = time.Hour
+	maxDesigns  = 20 << 30 // All exported designs together.
+)
 
-// Destination stores a finished archive somewhere else.
+// Destination stores a finished archive and its sidecars somewhere else.
 type Destination interface {
 	Name() string
-	Store(ctx context.Context, archive string) error
+	Store(ctx context.Context, files []string) error
 }
 
 // Options configures a Runner. Leave a source empty to skip it.
 type Options struct {
 	DataDir    string
-	Keep       int
+	Keep       int // Days of local archives.
 	Recipients []age.Recipient
+	SigningKey ed25519.PrivateKey
 	PenpotURL  string
 
 	Designs   gitsync.Source
@@ -43,7 +51,7 @@ type Options struct {
 	Remote []Destination
 }
 
-// Runner makes backups. Run must not be called concurrently.
+// Runner makes backups.
 type Runner struct {
 	opts Options
 	dir  string
@@ -77,6 +85,7 @@ type manifest struct {
 	Database bool         `json:"database"`
 	Assets   int          `json:"assets"`
 	Designs  []designFile `json:"designs"`
+	Failed   []string     `json:"failed,omitempty"`
 }
 
 type designFile struct {
@@ -87,10 +96,36 @@ type designFile struct {
 	Path    string `json:"path"`
 }
 
-// Run makes one archive and sends it to every destination. A failing
-// destination does not stop the others.
+// Clean removes what a killed run left behind, which is not encrypted.
+func (r *Runner) Clean() error {
+	unlock, err := lock.Acquire(r.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return r.clean()
+}
+
+func (r *Runner) clean() error {
+	left, err := filepath.Glob(filepath.Join(r.opts.DataDir, workPrefix+"*"))
+	for _, p := range left {
+		err = errors.Join(err, os.RemoveAll(p))
+	}
+	return err
+}
+
+// Run makes one archive and sends it to every destination. A design or
+// destination that fails does not stop the rest, but is reported as an error.
 func (r *Runner) Run(ctx context.Context, message string) (string, error) {
-	work, err := os.MkdirTemp(r.opts.DataDir, ".work-")
+	unlock, err := lock.Acquire(r.opts.DataDir)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := r.clean(); err != nil {
+		return "", err
+	}
+	work, err := os.MkdirTemp(r.opts.DataDir, workPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -105,45 +140,63 @@ func (r *Runner) Run(ctx context.Context, message string) (string, error) {
 		}
 		m.Database = true
 	}
+	var errs []error
 	var cache *cachedSource
 	if r.opts.Designs != nil {
-		if cache, err = fetch(ctx, r.opts.Designs, filepath.Join(work, "designs")); err != nil {
+		cache, err = fetch(ctx, r.opts.Designs, filepath.Join(work, "designs"))
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("designs: %w", err))
+		}
+		if cache != nil {
+			m.Designs, m.Failed = cache.index(), cache.failed()
+		}
+		if len(m.Designs) == 0 && r.opts.Database == nil && err != nil {
 			return "", err
 		}
-		m.Designs = cache.index()
 	}
-	name, size, err := r.write(work, dump, cache, &m)
+	name, size, err := r.write(ctx, work, dump, cache, &m)
 	if err != nil {
 		return "", err
 	}
 
 	done := []string{fmt.Sprintf("%s, %s", name, humanSize(size))}
-	var errs []error
-	if err := r.prune(); err != nil {
-		errs = append(errs, fmt.Errorf("removing old backups: %w", err))
-	}
+	files := r.stored(name)
 	for _, d := range r.opts.Remote {
-		if err := d.Store(ctx, filepath.Join(r.dir, name)); err != nil {
+		if err := store(ctx, d, files); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", d.Name(), err))
 			continue
 		}
 		done = append(done, "Sent to "+d.Name())
 	}
-	if r.opts.Git != nil {
-		if res, err := r.sync(ctx, cache, message); err != nil {
+	if r.opts.Git != nil && cache != nil {
+		res, err := r.sync(ctx, cache, message)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("Git: %w", err))
 		} else {
 			done = append(done, "Git: "+res.String())
 		}
 	}
-	summary := strings.Join(done, ". ")
-	if err := errors.Join(errs...); err != nil {
-		return "", fmt.Errorf("the backup %s was saved, but: %w", name, err)
+	if err := r.prune(name); err != nil {
+		errs = append(errs, fmt.Errorf("removing old backups: %w", err))
 	}
-	return summary, nil
+	if err := errors.Join(errs...); err != nil {
+		return "", fmt.Errorf("%s was saved, but: %w", name, err)
+	}
+	return strings.Join(done, ". "), nil
+}
+
+func store(ctx context.Context, d Destination, files []string) error {
+	ctx, cancel := context.WithTimeout(ctx, destTimeout)
+	defer cancel()
+	return d.Store(ctx, files)
 }
 
 func (r *Runner) sync(ctx context.Context, src gitsync.Source, message string) (gitsync.Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, destTimeout)
+	defer cancel()
 	s, err := gitsync.New(src, *r.opts.Git)
 	if err != nil {
 		return gitsync.Result{}, err
@@ -151,19 +204,38 @@ func (r *Runner) sync(ctx context.Context, src gitsync.Source, message string) (
 	return s.Sync(ctx, message)
 }
 
-func (r *Runner) write(work, dump string, cache *cachedSource, m *manifest) (string, int64, error) {
+// stored lists an archive and the sidecars it has.
+func (r *Runner) stored(name string) []string {
+	files := []string{filepath.Join(r.dir, name)}
+	for _, ext := range sidecars {
+		if p := files[0] + ext; fileExists(p) {
+			files = append(files, p)
+		}
+	}
+	return files
+}
+
+func fileExists(p string) bool {
+	info, err := os.Lstat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func (r *Runner) write(ctx context.Context, work, dump string, cache *cachedSource, m *manifest) (string, int64, error) {
 	name := "penpot-" + m.Created.Format("20060102T150405Z") + ".tar.gz"
 	if len(r.opts.Recipients) > 0 {
 		name += ".age"
 	}
 	final := filepath.Join(r.dir, name)
+	if _, err := os.Lstat(final); !errors.Is(err, fs.ErrNotExist) {
+		return "", 0, fmt.Errorf("%s already exists", name)
+	}
 	partial := filepath.Join(work, "archive")
 	f, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", 0, err
 	}
 	defer f.Close()
-	w, err := newWriter(f, r.opts.Recipients)
+	w, err := newWriter(ctx, f, r.opts.Recipients)
 	if err != nil {
 		return "", 0, err
 	}
@@ -177,11 +249,9 @@ func (r *Runner) write(work, dump string, cache *cachedSource, m *manifest) (str
 			return "", 0, fmt.Errorf("assets: %w", err)
 		}
 	}
-	if cache != nil {
-		for _, d := range m.Designs {
-			if err := w.addFile(cache.path(d.ID), d.Path); err != nil {
-				return "", 0, err
-			}
+	for _, d := range m.Designs {
+		if err := w.addFile(cache.path(d.ID), d.Path); err != nil {
+			return "", 0, err
 		}
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
@@ -202,13 +272,16 @@ func (r *Runner) write(work, dump string, cache *cachedSource, m *manifest) (str
 	if err != nil {
 		return "", 0, err
 	}
-	if _, err := os.Stat(final); err == nil {
-		return "", 0, fmt.Errorf("%s already exists", name)
-	}
-	if err := os.Rename(partial, final); err != nil {
+	if err := os.WriteFile(final+".sha256", []byte(sum+"  "+name+"\n"), 0o600); err != nil {
 		return "", 0, err
 	}
-	return name, info.Size(), os.WriteFile(final+".sha256", []byte(sum+"  "+name+"\n"), 0o600)
+	if r.opts.SigningKey != nil {
+		sig := base64.StdEncoding.EncodeToString(ed25519.Sign(r.opts.SigningKey, signedText(name, sum)))
+		if err := os.WriteFile(final+".sig", []byte(sig+"\n"), 0o600); err != nil {
+			return "", 0, err
+		}
+	}
+	return name, info.Size(), os.Rename(partial, final)
 }
 
 // Archive is a stored backup.
@@ -226,14 +299,11 @@ func (r *Runner) Archives() ([]Archive, error) {
 	}
 	var out []Archive
 	for _, e := range entries {
-		if !archiveName.MatchString(e.Name()) {
+		t, err := archiveTime(e.Name())
+		if err != nil || !e.Type().IsRegular() {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		t, err := time.Parse("penpot-20060102T150405Z", e.Name()[:len("penpot-20060102T150405Z")])
 		if err != nil {
 			continue
 		}
@@ -243,25 +313,52 @@ func (r *Runner) Archives() ([]Archive, error) {
 	return out, nil
 }
 
-// Open opens a local backup by name.
+// Open opens a local backup by name, and nothing else.
 func (r *Runner) Open(name string) (*os.File, error) {
-	if !archiveName.MatchString(name) {
-		return nil, fs.ErrNotExist
+	all, err := r.Archives()
+	if err != nil {
+		return nil, err
 	}
-	return os.Open(filepath.Join(r.dir, name))
+	for _, a := range all {
+		if a.Name != name {
+			continue
+		}
+		root, err := os.OpenRoot(r.dir)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		f, err := root.OpenFile(name, openFlags, 0)
+		if err != nil {
+			return nil, err
+		}
+		listed, err1 := root.Lstat(name)
+		opened, err2 := f.Stat()
+		if err := errors.Join(err1, err2); err != nil || !os.SameFile(listed, opened) || !opened.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.Join(fs.ErrNotExist, err)
+		}
+		return f, nil
+	}
+	return nil, fs.ErrNotExist
 }
 
-func (r *Runner) prune() error {
+func (r *Runner) prune(just string) error {
 	all, err := r.Archives()
-	if err != nil || len(all) <= r.opts.Keep {
+	if err != nil {
 		return err
 	}
+	var names []string
+	for _, a := range all {
+		names = append(names, a.Name)
+	}
 	var errs []error
-	for _, a := range all[r.opts.Keep:] {
-		p := filepath.Join(r.dir, a.Name)
-		errs = append(errs, os.Remove(p))
-		if err := os.Remove(p + ".sha256"); !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
+	for _, name := range expired(names, r.opts.Keep, r.now()) {
+		if name == just {
+			continue
+		}
+		for _, p := range r.stored(name) {
+			errs = append(errs, os.Remove(p))
 		}
 	}
 	return errors.Join(errs...)
@@ -269,10 +366,13 @@ func (r *Runner) prune() error {
 
 // cachedSource exports each design once, for both the archive and Git.
 type cachedSource struct {
-	dir   string
-	files []penpot.File
+	dir    string
+	files  []penpot.File
+	errors map[string]error
 }
 
+// fetch exports every design it can. The returned error names those it could
+// not; the cache is nil only when there was no list to work from.
 func fetch(ctx context.Context, src gitsync.Source, dir string) (*cachedSource, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -281,7 +381,9 @@ func fetch(ctx context.Context, src gitsync.Source, dir string) (*cachedSource, 
 	if err != nil {
 		return nil, err
 	}
-	c := &cachedSource{dir: dir}
+	c := &cachedSource{dir: dir, errors: map[string]error{}}
+	var total int64
+	var failures []error
 	seen := map[string]bool{}
 	for _, f := range files {
 		if !validID.MatchString(f.ID) {
@@ -291,17 +393,39 @@ func fetch(ctx context.Context, src gitsync.Source, dir string) (*cachedSource, 
 			continue
 		}
 		seen[f.ID] = true
-		out, err := os.Create(c.path(f.ID))
-		if err != nil {
-			return nil, err
-		}
-		err = src.Export(ctx, f.ID, out)
-		if err = errors.Join(err, out.Close()); err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Name, err)
-		}
 		c.files = append(c.files, f)
+		n, err := c.export(ctx, src, f.ID)
+		total += n
+		if err == nil && total > maxDesigns {
+			total -= n
+			err = errors.New("the designs are too large together")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil {
+			os.Remove(c.path(f.ID))
+			c.errors[f.ID] = err
+			failures = append(failures, fmt.Errorf("%q: %w", f.Name, err))
+		}
+	}
+	if len(failures) > 0 {
+		return c, fmt.Errorf("%d of %d could not be exported: %w", len(failures), len(c.files), errors.Join(failures[:min(5, len(failures))]...))
 	}
 	return c, nil
+}
+
+func (c *cachedSource) export(ctx context.Context, src gitsync.Source, id string) (int64, error) {
+	out, err := os.OpenFile(c.path(id), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	err = src.Export(ctx, id, out)
+	info, serr := out.Stat()
+	if err = errors.Join(err, serr, out.Close()); err != nil {
+		return 0, err
+	}
+	return info.Size(), nil
 }
 
 var validID = regexp.MustCompile(`^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
@@ -311,7 +435,19 @@ func (c *cachedSource) path(id string) string { return filepath.Join(c.dir, id+"
 func (c *cachedSource) index() []designFile {
 	out := make([]designFile, 0, len(c.files))
 	for _, f := range c.files {
-		out = append(out, designFile{f.ID, f.Name, f.Project, f.Team, path.Join("designs", f.ID+".penpot")})
+		if c.errors[f.ID] == nil {
+			out = append(out, designFile{f.ID, f.Name, f.Project, f.Team, path.Join("designs", f.ID+".penpot")})
+		}
+	}
+	return out
+}
+
+func (c *cachedSource) failed() []string {
+	var out []string
+	for _, f := range c.files {
+		if c.errors[f.ID] != nil {
+			out = append(out, f.ID)
+		}
 	}
 	return out
 }
@@ -319,6 +455,9 @@ func (c *cachedSource) index() []designFile {
 func (c *cachedSource) Files(context.Context) ([]penpot.File, error) { return c.files, nil }
 
 func (c *cachedSource) Export(_ context.Context, id string, dst *os.File) error {
+	if err := c.errors[id]; err != nil {
+		return err
+	}
 	src, err := os.Open(c.path(id))
 	if err != nil {
 		return err

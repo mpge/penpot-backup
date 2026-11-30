@@ -50,8 +50,10 @@ type destination struct {
 }
 
 func (d *destination) Name() string { return "test" }
-func (d *destination) Store(_ context.Context, archive string) error {
-	d.got = append(d.got, filepath.Base(archive))
+func (d *destination) Store(_ context.Context, files []string) error {
+	for _, f := range files {
+		d.got = append(d.got, filepath.Base(f))
+	}
 	return d.err
 }
 
@@ -109,7 +111,7 @@ func TestBackupRoundTrip(t *testing.T) {
 		t.Error("the checksum does not match")
 	}
 	out := filepath.Join(t.TempDir(), "out")
-	if err := Extract(file, out, []age.Identity{identity}); err != nil {
+	if err := Extract(file, out, ExtractOptions{Identities: []age.Identity{identity}}); err != nil {
 		t.Fatal(err)
 	}
 	var m manifest
@@ -137,15 +139,15 @@ func TestDamagedOrWrongKeyIsRefused(t *testing.T) {
 	file := filepath.Join(r.dir, all[0].Name)
 	wrong, _ := age.NewScryptIdentity("another long passphrase")
 	for name, ids := range map[string][]age.Identity{"wrong": {wrong}, "none": nil} {
-		if err := Extract(file, filepath.Join(t.TempDir(), "o"), ids); err == nil {
+		if err := Extract(file, filepath.Join(t.TempDir(), "o"), ExtractOptions{Identities: ids}); err == nil {
 			t.Errorf("%s key was accepted", name)
 		}
 	}
 	raw, _ := os.ReadFile(file)
 	for name, body := range map[string][]byte{"cut": raw[:len(raw)-5], "changed": append(append([]byte{}, raw[:len(raw)-5]...), 'x', raw[len(raw)-4], raw[len(raw)-3], raw[len(raw)-2], raw[len(raw)-1])} {
-		bad := filepath.Join(t.TempDir(), "bad.age")
+		bad := filepath.Join(t.TempDir(), all[0].Name)
 		os.WriteFile(bad, body, 0o600)
-		if err := Extract(bad, filepath.Join(t.TempDir(), "o"), []age.Identity{identity}); err == nil {
+		if err := Extract(bad, filepath.Join(t.TempDir(), "o"), ExtractOptions{Identities: []age.Identity{identity}}); err == nil {
 			t.Errorf("a %s archive was accepted", name)
 		}
 	}
@@ -168,7 +170,7 @@ func TestFailingDestinationDoesNotStopOthers(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "offline") || !strings.Contains(err.Error(), "was saved") {
 		t.Fatalf("got %v", err)
 	}
-	if len(good.got) != 1 {
+	if len(good.got) != 2 {
 		t.Error("the working destination was skipped")
 	}
 }
@@ -228,7 +230,7 @@ func TestSyncsToGitFromTheSameExport(t *testing.T) {
 
 func TestExtractRefusesUnsafeEntries(t *testing.T) {
 	for _, h := range []tar.Header{{Name: "../x", Typeflag: tar.TypeReg}, {Name: "/x", Typeflag: tar.TypeReg}, {Name: `a\b`, Typeflag: tar.TypeReg}, {Name: "l", Linkname: "/etc/passwd", Typeflag: tar.TypeSymlink}} {
-		file := filepath.Join(t.TempDir(), "x.tar.gz")
+		file := filepath.Join(t.TempDir(), "penpot-20261101T030000Z.tar.gz")
 		f, _ := os.Create(file)
 		zw := gzip.NewWriter(f)
 		tw := tar.NewWriter(zw)
@@ -236,7 +238,7 @@ func TestExtractRefusesUnsafeEntries(t *testing.T) {
 		tw.Close()
 		zw.Close()
 		f.Close()
-		if err := Extract(file, filepath.Join(t.TempDir(), "o"), nil); err == nil {
+		if err := Extract(file, filepath.Join(t.TempDir(), "o"), ExtractOptions{AllowPlaintext: true}); err == nil {
 			t.Errorf("accepted %+v", h)
 		}
 	}

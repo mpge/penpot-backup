@@ -2,6 +2,8 @@
 
 You need Docker, a self-hosted Penpot 2.12 or newer, and a subdomain for the panel.
 
+To send copies elsewhere, see [Backblaze and S3](backblaze.md) or [SFTP](configuration.md#sftp).
+
 1. Create a `secrets` folder with these files:
 
     | File             | Contents                                                |
@@ -22,6 +24,8 @@ You need Docker, a self-hosted Penpot 2.12 or newer, and a subdomain for the pan
     ```
 
 4. Serve port 8090 over HTTPS on the subdomain, then add `https://your-subdomain/manifest.json` in Penpot's plugin manager.
+
+Set `TRUSTED_PROXIES` in `compose.yaml` to the address your proxy connects from. If it is missing, the log names it the first time someone signs in.
 
 [Security](security.md) explains why the panel needs a subdomain. It can be on the same server.
 

@@ -19,7 +19,7 @@ You need Docker, a self-hosted Penpot 2.12 or newer, and a subdomain for the pan
     | `passphrase`     | Encrypts the archives, at least 16 characters           |
     | `panel-password` | Opens the panel, at least 16 characters                 |
 
-    Keep a copy of the passphrase somewhere else. Without it, the archives cannot be opened.
+    Keep a copy of the passphrase somewhere else. Without it, the archives cannot be opened. The container runs as user 10001, which must be able to read these files: `sudo chown -R 10001 secrets && sudo chmod -R go= secrets`.
 
 2. Edit the addresses, network and volume in `compose.yaml`.
 3. Start it, and make the first backup:
